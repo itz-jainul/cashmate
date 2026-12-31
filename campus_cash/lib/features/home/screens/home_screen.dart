@@ -855,11 +855,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     hasLabel: req.has == 'digital' ? 'Has digital' : 'Has cash',
                     isDigitalTag: req.has == 'digital',
                     onTap: () {
-                      // Tapping suggests matching: user gives what the other person wants!
+                      // Matching with User A's waiting request at the common place and exact amount
                       Navigator.push(
                         context,
                         MaterialPageRoute(
                           builder: (_) => CreateRequestScreen(
+                            targetRequest: req,
                             initialHas: req.wants,
                             initialAmount: req.amount,
                           ),

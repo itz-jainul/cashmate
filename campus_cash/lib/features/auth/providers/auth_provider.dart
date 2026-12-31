@@ -23,3 +23,10 @@ final userProfileProvider = StreamProvider<UserModel?>((ref) {
   final authService = ref.watch(authServiceProvider);
   return authService.streamUserProfile(user.uid);
 });
+
+final userProfileByIdProvider =
+    StreamProvider.family<UserModel?, String>((ref, userId) {
+  final authService = ref.watch(authServiceProvider);
+  return authService.streamUserProfile(userId);
+});
+

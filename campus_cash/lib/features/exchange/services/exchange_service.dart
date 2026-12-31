@@ -4,6 +4,7 @@ import '../../../models/chat_message_model.dart';
 import '../../../models/connection_model.dart';
 import '../../../models/exchange_model.dart';
 import '../../../models/exchange_request_model.dart';
+import '../../../models/review_model.dart';
 
 class ExchangeService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
@@ -20,6 +21,15 @@ class ExchangeService {
   CollectionReference<Map<String, dynamic>> get _notificationsCol =>
       _firestore.collection('notifications');
 
+  CollectionReference<Map<String, dynamic>> get _userActiveLocksCol =>
+      _firestore.collection('userActiveLocks');
+
+  CollectionReference<Map<String, dynamic>> get _reviewsCol =>
+      _firestore.collection('reviews');
+
+  CollectionReference<Map<String, dynamic>> get _reportsCol =>
+      _firestore.collection('reports');
+
   // Helper to compute deterministic connection/chat ID between two requests
   static String getConnectionId(String reqA, String reqB) {
     return reqA.compareTo(reqB) < 0 ? '${reqA}_$reqB' : '${reqB}_$reqA';
@@ -29,15 +39,15 @@ class ExchangeService {
   static String getChatId(String idA, String idB) => getConnectionId(idA, idB);
 
   // 1. Stream all active public searching requests (for the Requests screen)
-  // Queries by status without requiring composite indexes, sorted in memory
-  Stream<List<ExchangeRequestModel>> streamPublicRequests() {
+  // Queries by status without requiring composite indexes, filtered against blocked peers, sorted in memory
+  Stream<List<ExchangeRequestModel>> streamPublicRequests({List<String> blockedUsers = const []}) {
     return _requestsCol
         .where('status', isEqualTo: ExchangeStatus.searching.value)
         .snapshots()
         .map((snap) {
       final list = snap.docs
           .map((doc) => ExchangeRequestModel.fromFirestore(doc))
-          .where((req) => !req.isExpired)
+          .where((req) => !req.isExpired && !blockedUsers.contains(req.userId))
           .toList();
       list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
       return list;
@@ -396,14 +406,22 @@ class ExchangeService {
       throw Exception('What you have and what you want cannot be identical.');
     }
 
-    // Verify only one active searching/matched request per user
+    if (amount < 10 || amount > 10000) {
+      throw Exception('Amount must be between ₹10 and ₹10,000.');
+    }
+
+    final now = DateTime.now();
+
+    // 1. Initial query pre-check for any active requests
     final existingDocs = await _requestsCol
         .where('userId', isEqualTo: userId)
         .get();
 
     final hasActive = existingDocs.docs.any((d) {
       final s = d.data()['status']?.toString().toLowerCase();
-      return s == 'searching' || s == 'matched' || s == 'accepted';
+      final exp = (d.data()['expiresAt'] as Timestamp?)?.toDate();
+      final isNotExpired = exp == null || exp.isAfter(now);
+      return isNotExpired && (s == 'searching' || s == 'matched' || s == 'accepted');
     });
 
     if (hasActive) {
@@ -411,10 +429,16 @@ class ExchangeService {
           'You already have an active request. Please cancel your current request before creating another.');
     }
 
-    final now = DateTime.now();
     final expiresAt = now.add(const Duration(minutes: 30));
-
     final docRef = _requestsCol.doc();
+    final lockRef = _userActiveLocksCol.doc(userId);
+
+    // Fetch user profile metrics to attach real trust signals to public request
+    final userSnap = await _firestore.collection('users').doc(userId).get();
+    final userRating = (userSnap.data()?['rating'] as num?)?.toDouble() ?? 5.0;
+    final userRatingCount = (userSnap.data()?['ratingCount'] as num?)?.toInt() ?? 0;
+    final userNoShowCount = (userSnap.data()?['noShowCount'] as num?)?.toInt() ?? 0;
+
     final request = ExchangeRequestModel(
       id: docRef.id,
       userId: userId,
@@ -424,12 +448,41 @@ class ExchangeService {
       amount: amount,
       location: location,
       status: ExchangeStatus.searching,
+      userRating: userRating,
+      userRatingCount: userRatingCount,
+      userNoShowCount: userNoShowCount,
       createdAt: now,
       updatedAt: now,
       expiresAt: expiresAt,
     );
 
-    await docRef.set(request.toMap());
+    // 2. Concurrency Lock: Atomic Firestore transaction on userActiveLocks/{userId}
+    // to strictly prevent double-tap race conditions and enforce one-request-at-a-time
+    await _firestore.runTransaction((transaction) async {
+      final lockSnap = await transaction.get(lockRef);
+      if (lockSnap.exists) {
+        final activeReqId = lockSnap.data()?['activeRequestId'] as String?;
+        if (activeReqId != null && activeReqId.isNotEmpty) {
+          final activeDoc = await transaction.get(_requestsCol.doc(activeReqId));
+          if (activeDoc.exists) {
+            final s = activeDoc.data()?['status']?.toString().toLowerCase();
+            final exp = (activeDoc.data()?['expiresAt'] as Timestamp?)?.toDate();
+            final isNotExpired = exp == null || exp.isAfter(DateTime.now());
+            if (isNotExpired && (s == 'searching' || s == 'matched' || s == 'accepted')) {
+              throw Exception(
+                  'You already have an active request. Please cancel your current request before creating another.');
+            }
+          }
+        }
+      }
+
+      transaction.set(docRef, request.toMap());
+      transaction.set(lockRef, {
+        'activeRequestId': docRef.id,
+        'userId': userId,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    });
 
     // Automatically check for exact compatible match
     await findAndBindMatch(request);
@@ -451,17 +504,30 @@ class ExchangeService {
 
       final now = DateTime.now();
 
+      // Check current user's blocked users
+      final userSnap = await _firestore.collection('users').doc(currentRequest.userId).get();
+      final List<dynamic> blockedRaw = userSnap.data()?['blockedUsers'] ?? [];
+      final myBlockedUsers = blockedRaw.map((e) => e.toString()).toSet();
+
       DocumentSnapshot<Map<String, dynamic>>? validCandidate;
       for (final doc in snapshot.docs) {
         final data = doc.data();
         final candidateUserId = data['userId'] as String?;
         final expiresAt = (data['expiresAt'] as Timestamp?)?.toDate();
 
-        // Must be a different user and not expired
+        // Must be a different user, not expired, and neither user blocked the other
         if (candidateUserId != null &&
             candidateUserId != currentRequest.userId &&
+            !myBlockedUsers.contains(candidateUserId) &&
             expiresAt != null &&
             expiresAt.isAfter(now)) {
+          // Verify candidate user has not blocked current user
+          final candidateDoc = await _firestore.collection('users').doc(candidateUserId).get();
+          final List<dynamic> candidateBlocked = candidateDoc.data()?['blockedUsers'] ?? [];
+          if (candidateBlocked.map((e) => e.toString()).contains(currentRequest.userId)) {
+            continue;
+          }
+
           validCandidate = doc;
           break;
         }
@@ -532,8 +598,9 @@ class ExchangeService {
           userAHas: currentRequest.has,
           userBHas: candidateData['has'] as String? ?? currentRequest.wants,
           amount: currentRequest.amount,
-          location: currentRequest.location,
+          location: candidateData['location'] as String? ?? currentRequest.location,
           status: ConnectionStatus.pending,
+          meetupPin: ((updateTime.toDate().millisecondsSinceEpoch % 9000) + 1000).toString(),
           userAAccepted: false,
           userBAccepted: false,
           userAConfirmed: false,
@@ -610,6 +677,18 @@ class ExchangeService {
         throw Exception('This exchange request has expired.');
       }
 
+      // Check blocked users
+      final myUserSnap = await transaction.get(_firestore.collection('users').doc(currentUserId));
+      final List<dynamic> myBlocked = myUserSnap.data()?['blockedUsers'] ?? [];
+      if (myBlocked.contains(targetUserId)) {
+        throw Exception('You have blocked this student.');
+      }
+      final targetUserSnap = await transaction.get(_firestore.collection('users').doc(targetUserId));
+      final List<dynamic> targetBlocked = targetUserSnap.data()?['blockedUsers'] ?? [];
+      if (targetBlocked.contains(currentUserId)) {
+        throw Exception('Unable to connect with this student.');
+      }
+
       // 2. Check current user's existing requests
       final userExistingSnap = await _requestsCol
           .where('userId', isEqualTo: currentUserId)
@@ -633,16 +712,14 @@ class ExchangeService {
       }).toList();
 
       String myRequestId;
-      String myLocation = targetData['location'] as String? ?? 'Campus Cafeteria';
+      // The common place is established by User A who created the target request
+      final commonLocation = targetData['location'] as String? ?? 'Campus Cafeteria';
       final now = DateTime.now();
       final updateTime = Timestamp.now();
 
       if (userSearchingDocs.isNotEmpty) {
         final myDoc = userSearchingDocs.first;
-        final myData = myDoc.data();
-
         myRequestId = myDoc.id;
-        myLocation = myData['location'] as String? ?? myLocation;
 
         // Cancel any extra searching requests if they exist
         for (int i = 1; i < userSearchingDocs.length; i++) {
@@ -664,6 +741,7 @@ class ExchangeService {
           'has': targetWants,
           'wants': targetHas,
           'amount': targetAmount,
+          'location': commonLocation,
           'status': ExchangeStatus.matched.value,
           'matchedUserId': targetUserId,
           'matchedRequestId': targetRequestId,
@@ -681,7 +759,7 @@ class ExchangeService {
           has: targetWants,
           wants: targetHas,
           amount: targetAmount,
-          location: myLocation,
+          location: commonLocation,
           status: ExchangeStatus.matched,
           matchedUserId: targetUserId,
           matchedRequestId: targetRequestId,
@@ -693,6 +771,12 @@ class ExchangeService {
 
         transaction.set(_requestsCol.doc(myRequestId), newReq.toMap());
       }
+
+      transaction.set(_userActiveLocksCol.doc(currentUserId), {
+        'activeRequestId': myRequestId,
+        'userId': currentUserId,
+        'updatedAt': updateTime,
+      });
 
       // Update target request to matched
       transaction.update(_requestsCol.doc(targetRequestId), {
@@ -717,8 +801,9 @@ class ExchangeService {
         userAHas: targetWants,
         userBHas: targetHas,
         amount: targetAmount,
-        location: myLocation,
+        location: commonLocation,
         status: ConnectionStatus.pending,
+        meetupPin: ((updateTime.toDate().millisecondsSinceEpoch % 9000) + 1000).toString(),
         userAAccepted: false,
         userBAccepted: false,
         userAConfirmed: false,
@@ -828,6 +913,75 @@ class ExchangeService {
         });
       }
     });
+  }
+
+  // 9b. Mark user arrival at the meetup spot
+  Future<void> markUserArrived({
+    required String connectionId,
+    required String userId,
+  }) async {
+    final connDoc = await _connectionsCol.doc(connectionId).get();
+    if (!connDoc.exists) throw Exception('Connection not found.');
+    final conn = ConnectionModel.fromFirestore(connDoc);
+    final isUserA = conn.userAId == userId;
+
+    await _connectionsCol.doc(connectionId).update({
+      if (isUserA) 'userAArrived': true else 'userBArrived': true,
+      'updatedAt': Timestamp.now(),
+    });
+
+    final partnerId = conn.partnerId(userId);
+    final myName = conn.isUserA(userId) ? conn.userAName : conn.userBName;
+
+    // Send arrival notification to partner
+    try {
+      await _notificationsCol.add({
+        'userId': partnerId,
+        'title': 'Partner Arrived! 📍',
+        'message': '$myName has arrived at ${conn.location}.',
+        'type': 'status_update',
+        'connectionId': connectionId,
+        'isRead': false,
+        'createdAt': Timestamp.now(),
+      });
+    } catch (_) {}
+  }
+
+  // 9c. Verify in-person meetup via 4-digit PIN
+  Future<bool> verifyMeetupPin({
+    required String connectionId,
+    required String enteredPin,
+    required String userId,
+  }) async {
+    final connDoc = await _connectionsCol.doc(connectionId).get();
+    if (!connDoc.exists) throw Exception('Connection not found.');
+    final conn = ConnectionModel.fromFirestore(connDoc);
+
+    final expectedPin = conn.displayPin;
+    if (enteredPin.trim() != expectedPin) {
+      throw Exception('Incorrect Meetup PIN ($enteredPin). Please ask your partner for the 4-digit code shown on their screen.');
+    }
+
+    await _connectionsCol.doc(connectionId).update({
+      'isMeetupVerified': true,
+      'meetupVerifiedAt': Timestamp.now(),
+    });
+
+    final partnerId = conn.partnerId(userId);
+    // Notify partner that in-person meetup is verified
+    try {
+      await _notificationsCol.add({
+        'userId': partnerId,
+        'title': 'Meetup Verified! 🤝',
+        'message': 'In-person meetup confirmed with your partner. You can now exchange funds.',
+        'type': 'status_update',
+        'connectionId': connectionId,
+        'isRead': false,
+        'createdAt': Timestamp.now(),
+      });
+    } catch (_) {}
+
+    return true;
   }
 
   // 10. Dual Confirmation Handshake to complete exchange
@@ -957,6 +1111,7 @@ class ExchangeService {
   Future<void> cancelConnection({
     required String connectionId,
     required String userId,
+    String? reason,
   }) async {
     final connDoc = await _connectionsCol.doc(connectionId).get();
     if (!connDoc.exists) return;
@@ -964,9 +1119,12 @@ class ExchangeService {
     final conn = ConnectionModel.fromFirestore(connDoc);
     final batch = _firestore.batch();
     final updateTime = Timestamp.now();
+    final isPostAcceptance = conn.status == ConnectionStatus.connected;
 
     batch.update(_connectionsCol.doc(connectionId), {
       'status': ConnectionStatus.cancelled.value,
+      'cancelledBy': userId,
+      'cancelReason': reason ?? 'user_cancelled',
     });
 
     batch.update(_requestsCol.doc(conn.requestAId), {
@@ -979,6 +1137,40 @@ class ExchangeService {
       'updatedAt': updateTime,
     });
 
+    // Clear active request locks for both participants
+    batch.set(_userActiveLocksCol.doc(conn.userAId), {
+      'activeRequestId': null,
+      'userId': conn.userAId,
+      'updatedAt': updateTime,
+    });
+    batch.set(_userActiveLocksCol.doc(conn.userBId), {
+      'activeRequestId': null,
+      'userId': conn.userBId,
+      'updatedAt': updateTime,
+    });
+
+    // Cancellation Penalty: If cancelled after mutual handshake acceptance, apply reliability penalty
+    if (isPostAcceptance) {
+      batch.update(_firestore.collection('users').doc(userId), {
+        'cancellationCount': FieldValue.increment(1),
+      });
+    }
+
+    // Notify the other peer about cancellation
+    final partnerId = conn.partnerId(userId);
+    if (partnerId.isNotEmpty) {
+      final notifPartner = _notificationsCol.doc();
+      batch.set(notifPartner, {
+        'userId': partnerId,
+        'title': 'Exchange Cancelled',
+        'message': 'Your exchange partner cancelled this connection.',
+        'type': 'connection_cancelled',
+        'connectionId': connectionId,
+        'isRead': false,
+        'createdAt': updateTime,
+      });
+    }
+
     await batch.commit();
   }
 
@@ -988,6 +1180,7 @@ class ExchangeService {
     if (!doc.exists) return;
 
     final data = doc.data()!;
+    final userId = data['userId'] as String?;
     final matchedRequestId = data['matchedRequestId'] as String?;
     final connectionId = data['connectionId'] as String?;
 
@@ -998,6 +1191,14 @@ class ExchangeService {
       'status': ExchangeStatus.cancelled.value,
       'updatedAt': now,
     });
+
+    if (userId != null) {
+      batch.set(_userActiveLocksCol.doc(userId), {
+        'activeRequestId': null,
+        'userId': userId,
+        'updatedAt': now,
+      });
+    }
 
     if (connectionId != null) {
       batch.update(_connectionsCol.doc(connectionId), {
@@ -1107,14 +1308,31 @@ class ExchangeService {
     return controller.stream;
   }
 
-  // 15. Stream notifications
+  // 15. Stream notifications (Queries by userId without requiring composite index, sorted in memory)
   Stream<List<Map<String, dynamic>>> streamNotifications(String userId) {
     return _notificationsCol
         .where('userId', isEqualTo: userId)
-        .orderBy('createdAt', descending: true)
         .snapshots()
-        .map((snap) =>
-            snap.docs.map((doc) => {'id': doc.id, ...doc.data()}).toList());
+        .map((snap) {
+      final list = snap.docs
+          .map((doc) => {'id': doc.id, ...doc.data()})
+          .toList();
+      list.sort((a, b) {
+        DateTime parseDate(dynamic val) {
+          if (val is Timestamp) return val.toDate();
+          if (val is DateTime) return val;
+          if (val is String) {
+            return DateTime.tryParse(val) ?? DateTime.fromMillisecondsSinceEpoch(0);
+          }
+          return DateTime.fromMillisecondsSinceEpoch(0);
+        }
+
+        final dateA = parseDate(a['createdAt']);
+        final dateB = parseDate(b['createdAt']);
+        return dateB.compareTo(dateA); // Newest first
+      });
+      return list;
+    });
   }
 
   // Mark single notification as read
@@ -1198,5 +1416,247 @@ class ExchangeService {
   }) async {
     final connectionId = getConnectionId(requestId, matchedRequestId);
     await confirmConnection(connectionId: connectionId, userId: currentUserId);
+  }
+
+  // 17. Report No-Show: when partner fails to arrive at agreed meetup point
+  Future<void> reportNoShow({
+    required String connectionId,
+    required String reporterId,
+    required String reportedUserId,
+    String? details,
+  }) async {
+    final connDoc = await _connectionsCol.doc(connectionId).get();
+    if (!connDoc.exists) return;
+
+    final conn = ConnectionModel.fromFirestore(connDoc);
+    final batch = _firestore.batch();
+    final now = Timestamp.now();
+
+    // 1. Cancel connection with reason 'no_show'
+    batch.update(_connectionsCol.doc(connectionId), {
+      'status': ConnectionStatus.cancelled.value,
+      'cancelledBy': reporterId,
+      'cancelReason': 'no_show',
+    });
+
+    // Cancel requests
+    batch.update(_requestsCol.doc(conn.requestAId), {
+      'status': ExchangeStatus.cancelled.value,
+      'updatedAt': now,
+    });
+    batch.update(_requestsCol.doc(conn.requestBId), {
+      'status': ExchangeStatus.cancelled.value,
+      'updatedAt': now,
+    });
+
+    // Clear active request locks for both participants
+    batch.set(_userActiveLocksCol.doc(conn.userAId), {
+      'activeRequestId': null,
+      'userId': conn.userAId,
+      'updatedAt': now,
+    });
+    batch.set(_userActiveLocksCol.doc(conn.userBId), {
+      'activeRequestId': null,
+      'userId': conn.userBId,
+      'updatedAt': now,
+    });
+
+    // 2. Increment noShowCount and cancellationCount on the reported offender
+    final offenderRef = _firestore.collection('users').doc(reportedUserId);
+    batch.update(offenderRef, {
+      'noShowCount': FieldValue.increment(1),
+      'cancellationCount': FieldValue.increment(1),
+    });
+
+    // 3. Record official report in /reports collection
+    final reportDoc = _reportsCol.doc();
+    batch.set(reportDoc, {
+      'reporterId': reporterId,
+      'reportedUserId': reportedUserId,
+      'connectionId': connectionId,
+      'reason': 'no_show',
+      'details': details ?? 'Student did not show up at the agreed meetup location.',
+      'createdAt': now,
+    });
+
+    // 4. Notify both users
+    final notifOffender = _notificationsCol.doc();
+    batch.set(notifOffender, {
+      'userId': reportedUserId,
+      'title': 'No-Show Reported ⚠️',
+      'message': 'Your partner reported that you did not show up for the ₹${conn.amount} swap. Repeated no-shows affect your reliability badge.',
+      'type': 'connection_cancelled',
+      'connectionId': connectionId,
+      'isRead': false,
+      'createdAt': now,
+    });
+
+    final notifReporter = _notificationsCol.doc();
+    batch.set(notifReporter, {
+      'userId': reporterId,
+      'title': 'Exchange Cancelled (No-Show)',
+      'message': 'No-show report filed and the exchange has been closed.',
+      'type': 'connection_cancelled',
+      'connectionId': connectionId,
+      'isRead': false,
+      'createdAt': now,
+    });
+
+    await batch.commit();
+  }
+
+  // 18. Submit Peer Exchange Rating (1 to 5 stars + feedback tags)
+  Future<void> submitRating({
+    required String connectionId,
+    required String fromUserId,
+    required String fromUserName,
+    required String toUserId,
+    required double rating,
+    List<String> tags = const [],
+    String? comment,
+  }) async {
+    if (rating < 1.0 || rating > 5.0) {
+      throw Exception('Rating must be between 1 and 5 stars.');
+    }
+
+    final reviewRef = _reviewsCol.doc('${connectionId}_$fromUserId');
+    final userRef = _firestore.collection('users').doc(toUserId);
+    final connRef = _connectionsCol.doc(connectionId);
+
+    await _firestore.runTransaction((transaction) async {
+      final existingReview = await transaction.get(reviewRef);
+      if (existingReview.exists) {
+        throw Exception('You have already submitted a rating for this exchange.');
+      }
+
+      final toUserSnap = await transaction.get(userRef);
+      if (!toUserSnap.exists) {
+        throw Exception('User profile not found.');
+      }
+
+      final connSnap = await transaction.get(connRef);
+      if (!connSnap.exists) {
+        throw Exception('Connection not found.');
+      }
+
+      final userData = toUserSnap.data()!;
+      final currentRatingCount = (userData['ratingCount'] as num?)?.toInt() ?? 0;
+      final currentTotalPoints = (userData['totalRatingPoints'] as num?)?.toDouble() ?? 
+          (((userData['rating'] as num?)?.toDouble() ?? 5.0) * currentRatingCount);
+
+      final newCount = currentRatingCount + 1;
+      final newTotalPoints = currentTotalPoints + rating;
+
+      // True cumulative average rating
+      final rawAverage = newTotalPoints / newCount;
+      final roundedRating = double.parse(rawAverage.clamp(1.0, 5.0).toStringAsFixed(1));
+
+      final now = Timestamp.now();
+
+      // Write review document
+      transaction.set(reviewRef, {
+        'connectionId': connectionId,
+        'fromUserId': fromUserId,
+        'fromUserName': fromUserName,
+        'toUserId': toUserId,
+        'rating': rating,
+        'tags': tags,
+        'comment': comment?.trim() ?? '',
+        'createdAt': now,
+      });
+
+      // Update partner user profile
+      transaction.update(userRef, {
+        'rating': roundedRating,
+        'ratingCount': newCount,
+        'totalRatingPoints': newTotalPoints,
+      });
+
+      // Update connection rated flag
+      final isUserA = connSnap.data()?['userAId'] == fromUserId;
+      transaction.update(connRef, {
+        if (isUserA) 'userARated': true else 'userBRated': true,
+      });
+
+      // Send notification to rated partner
+      final notifRef = _notificationsCol.doc();
+      transaction.set(notifRef, {
+        'userId': toUserId,
+        'title': 'New Rating Received! ⭐',
+        'message': '$fromUserName gave you a ${rating.toStringAsFixed(0)}-star rating.',
+        'type': 'exchange_completed',
+        'connectionId': connectionId,
+        'isRead': false,
+        'createdAt': now,
+      });
+    });
+  }
+
+  // 19. Block User: adds peer to blockedUsers array
+  Future<void> blockUser({
+    required String currentUserId,
+    required String blockedUserId,
+  }) async {
+    final userRef = _firestore.collection('users').doc(currentUserId);
+    await userRef.update({
+      'blockedUsers': FieldValue.arrayUnion([blockedUserId]),
+    });
+  }
+
+  // 20. Unblock User: removes peer from blockedUsers array
+  Future<void> unblockUser({
+    required String currentUserId,
+    required String blockedUserId,
+  }) async {
+    final userRef = _firestore.collection('users').doc(currentUserId);
+    await userRef.update({
+      'blockedUsers': FieldValue.arrayRemove([blockedUserId]),
+    });
+  }
+
+  // 21. Report User: records report with optional automatic block
+  Future<void> reportUser({
+    required String reporterId,
+    required String reportedUserId,
+    required String reason,
+    String? details,
+    String? connectionId,
+    String? requestId,
+    bool alsoBlock = false,
+  }) async {
+    final reportDoc = _reportsCol.doc();
+    final now = Timestamp.now();
+    final batch = _firestore.batch();
+
+    batch.set(reportDoc, {
+      'reporterId': reporterId,
+      'reportedUserId': reportedUserId,
+      'connectionId': ?connectionId,
+      'requestId': ?requestId,
+      'reason': reason,
+      'details': details ?? '',
+      'createdAt': now,
+    });
+
+    if (alsoBlock) {
+      final userRef = _firestore.collection('users').doc(reporterId);
+      batch.update(userRef, {
+        'blockedUsers': FieldValue.arrayUnion([reportedUserId]),
+      });
+    }
+
+    await batch.commit();
+  }
+
+  // 22. Stream User Reviews: for profile trust display
+  Stream<List<ReviewModel>> streamUserReviews(String userId) {
+    return _reviewsCol
+        .where('toUserId', isEqualTo: userId)
+        .snapshots()
+        .map((snap) {
+      final list = snap.docs.map((doc) => ReviewModel.fromFirestore(doc)).toList();
+      list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      return list;
+    });
   }
 }

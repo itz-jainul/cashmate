@@ -156,19 +156,71 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen>
                         ),
                       ),
                       const SizedBox(height: 2),
-                      Text(
-                        'Exchange ₹${targetReq.amount}',
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.jade,
-                        ),
+                      Row(
+                        children: [
+                          Text(
+                            'Exchange ₹${targetReq.amount}',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.jade,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Row(
+                            children: [
+                              const Icon(Icons.star_rounded, size: 14, color: AppColors.amber),
+                              const SizedBox(width: 2),
+                              Text(
+                                targetReq.userRating.toStringAsFixed(1),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.ink,
+                                ),
+                              ),
+                              Text(
+                                targetReq.userRatingCount > 0
+                                    ? ' (${targetReq.userRatingCount})'
+                                    : ' (New)',
+                                style: const TextStyle(fontSize: 11, color: AppColors.mute),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                     ],
                   ),
                 ),
               ],
             ),
+            if (targetReq.userNoShowCount > 0) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF2F2),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFFECACA)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.warning_amber_rounded, size: 16, color: Color(0xFFDC2626)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Caution: ${targetReq.userName} has ${targetReq.userNoShowCount} reported no-show strike(s).',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: Color(0xFFB91C1C),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 20),
             Container(
               padding: const EdgeInsets.all(16),
@@ -219,6 +271,34 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen>
                           fontWeight: FontWeight.w700,
                           color: AppColors.jade,
                         ),
+                      ),
+                    ],
+                  ),
+                  const Divider(height: 18, color: AppColors.line),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Meetup Spot',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: AppColors.mute,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          const Icon(Icons.location_on_rounded, size: 14, color: AppColors.jade),
+                          const SizedBox(width: 4),
+                          Text(
+                            targetReq.location,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.ink,
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -352,6 +432,187 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen>
       }
     } finally {
       if (mounted) setState(() => _isConnecting = false);
+    }
+  }
+
+  Future<void> _showQuickReportDialog(ExchangeRequestModel req) async {
+    final currentUserId = ref.read(authStateProvider).value?.uid;
+    if (currentUserId == null) return;
+
+    final reasons = [
+      'Fake or spam request',
+      'Suspicious UPI / Banking details',
+      'Inappropriate username or harassment',
+      'Other campus safety concern',
+    ];
+    String selectedReason = reasons.first;
+    bool alsoBlock = false;
+    final detailsController = TextEditingController();
+
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text('Report ${req.userName}'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Why are you reporting this request?',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 10),
+                ...reasons.map((r) {
+                  final isSelected = selectedReason == r;
+                  return InkWell(
+                    onTap: () => setDlgState(() => selectedReason = r),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                      child: Row(
+                        children: [
+                          Icon(
+                            isSelected ? Icons.radio_button_checked : Icons.radio_button_off,
+                            size: 18,
+                            color: isSelected ? AppColors.statusCancelled : AppColors.mute,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              r,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                                color: isSelected ? AppColors.ink : AppColors.mute,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: detailsController,
+                  decoration: const InputDecoration(
+                    hintText: 'Additional details (optional)...',
+                    hintStyle: TextStyle(fontSize: 12),
+                    border: OutlineInputBorder(),
+                  ),
+                  maxLines: 2,
+                ),
+                const SizedBox(height: 10),
+                CheckboxListTile(
+                  title: const Text('Also block this student', style: TextStyle(fontSize: 13)),
+                  value: alsoBlock,
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  onChanged: (val) => setDlgState(() => alsoBlock = val ?? false),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.statusCancelled),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Submit Report', style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (result != true) return;
+
+    try {
+      await ref.read(exchangeServiceProvider).reportUser(
+            reporterId: currentUserId,
+            reportedUserId: req.userId,
+            reason: selectedReason,
+            details: detailsController.text,
+            requestId: req.id,
+            alsoBlock: alsoBlock,
+          );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppColors.jade,
+            content: Text('Report submitted. ${alsoBlock ? '${req.userName} has been blocked.' : ''}'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppColors.statusCancelled,
+            content: Text(AppStrings.cleanError(e)),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _showQuickBlockDialog(ExchangeRequestModel req) async {
+    final currentUserId = ref.read(authStateProvider).value?.uid;
+    if (currentUserId == null) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Block ${req.userName}?'),
+        content: Text(
+          'Are you sure you want to block ${req.userName}?\n\n'
+          'Their exchange requests will no longer appear in your public campus feed and they cannot match with you.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.statusCancelled),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Block Student', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      await ref.read(exchangeServiceProvider).blockUser(
+            currentUserId: currentUserId,
+            blockedUserId: req.userId,
+          );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppColors.ink,
+            content: Text('${req.userName} has been blocked.'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppColors.statusCancelled,
+            content: Text(AppStrings.cleanError(e)),
+          ),
+        );
+      }
     }
   }
 
@@ -905,15 +1166,45 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        isOwnRequest ? '${req.userName} (You)' : req.userName,
-                        style: const TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.ink,
-                        ),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              isOwnRequest ? '${req.userName} (You)' : req.userName,
+                              style: const TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.ink,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                            decoration: BoxDecoration(
+                              color: AppColors.cashBg,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.star_rounded, size: 12, color: AppColors.amber),
+                                const SizedBox(width: 2),
+                                Text(
+                                  req.userRating.toStringAsFixed(1),
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.ink,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 1),
+                      const SizedBox(height: 2),
                       Text(
                         '${req.location} • ${_formatTimeAgo(req.createdAt)}',
                         style: const TextStyle(
@@ -923,24 +1214,86 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen>
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
+                      if (req.userNoShowCount > 0) ...[
+                        const SizedBox(height: 3),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEF2F2),
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(color: const Color(0xFFFECACA), width: 0.8),
+                          ),
+                          child: Text(
+                            '⚠️ ${req.userNoShowCount} no-show${req.userNoShowCount > 1 ? 's' : ''}',
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              color: Color(0xFFDC2626),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
 
                 const SizedBox(width: 8),
 
-                // Amount
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    '₹${currencyFormat.format(req.amount)}',
-                    style: const TextStyle(
-                      fontSize: 26,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.ink,
-                      letterSpacing: -0.4,
+                // Amount & Safety Menu
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '₹${currencyFormat.format(req.amount)}',
+                        style: const TextStyle(
+                          fontSize: 26,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.ink,
+                          letterSpacing: -0.4,
+                        ),
+                      ),
                     ),
-                  ),
+                    if (!isOwnRequest) ...[
+                      const SizedBox(width: 2),
+                      PopupMenuButton<String>(
+                        padding: EdgeInsets.zero,
+                        iconSize: 18,
+                        icon: const Icon(Icons.more_vert_rounded, color: AppColors.mute),
+                        tooltip: 'Safety',
+                        onSelected: (val) {
+                          if (val == 'report') {
+                            _showQuickReportDialog(req);
+                          } else if (val == 'block') {
+                            _showQuickBlockDialog(req);
+                          }
+                        },
+                        itemBuilder: (ctx) => [
+                          const PopupMenuItem(
+                            value: 'report',
+                            child: Row(
+                              children: [
+                                Icon(Icons.flag_outlined, size: 16, color: AppColors.statusCancelled),
+                                SizedBox(width: 8),
+                                Text('Report student', style: TextStyle(fontSize: 13)),
+                              ],
+                            ),
+                          ),
+                          const PopupMenuItem(
+                            value: 'block',
+                            child: Row(
+                              children: [
+                                Icon(Icons.block_rounded, size: 16, color: AppColors.ink),
+                                SizedBox(width: 8),
+                                Text('Block student', style: TextStyle(fontSize: 13)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
                 ),
               ],
             ),

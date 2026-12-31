@@ -36,6 +36,15 @@ class AppStrings {
         .replaceFirst(RegExp(r'^(Error:\s*)?(Dart\s+exception:\s*)?(Exception:\s*)?'), '')
         .trim();
 
+    if (raw.contains('operation-not-allowed')) {
+      return 'Google Sign-In is disabled in Firebase Console. Go to Authentication > Sign-in method and enable Google.';
+    }
+    if (raw.contains('unauthorized-domain')) {
+      return 'This domain is not authorized in Firebase Console (Authentication > Settings > Authorized domains).';
+    }
+    if (raw.contains('popup-blocked')) {
+      return 'Browser blocked the Google popup. Please allow popups for localhost and try again.';
+    }
     if (raw.contains('popup-closed-by-user')) {
       return 'Google sign-in was cancelled before completion.';
     }

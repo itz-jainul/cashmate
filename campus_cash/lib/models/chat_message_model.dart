@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 
+@immutable
 class ChatMessageModel {
   final String id;
   final String senderId;
@@ -48,4 +50,35 @@ class ChatMessageModel {
       'createdAt': Timestamp.fromDate(createdAt),
     };
   }
+
+  ChatMessageModel copyWith({
+    String? id,
+    String? senderId,
+    String? senderName,
+    String? text,
+    bool? isQuickPing,
+    DateTime? createdAt,
+  }) {
+    return ChatMessageModel(
+      id: id ?? this.id,
+      senderId: senderId ?? this.senderId,
+      senderName: senderName ?? this.senderName,
+      text: text ?? this.text,
+      isQuickPing: isQuickPing ?? this.isQuickPing,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other.runtimeType == runtimeType &&
+          (other as ChatMessageModel).id == id);
+
+  @override
+  int get hashCode => id.hashCode;
+
+  @override
+  String toString() =>
+      'ChatMessageModel(id: $id, senderId: $senderId, text: $text, isQuickPing: $isQuickPing)';
 }

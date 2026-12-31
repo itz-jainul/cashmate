@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 
 enum ConnectionStatus {
   pending,
@@ -23,6 +24,7 @@ enum ConnectionStatus {
   String get value => name;
 }
 
+@immutable
 class ConnectionModel {
   final String id;
   final String userAId;
@@ -40,6 +42,14 @@ class ConnectionModel {
   final bool userBAccepted;
   final bool userAConfirmed;
   final bool userBConfirmed;
+  final bool userARated;
+  final bool userBRated;
+  final String? meetupPin;
+  final bool isMeetupVerified;
+  final bool userAArrived;
+  final bool userBArrived;
+  final String? cancelReason;
+  final String? cancelledBy;
   final DateTime createdAt;
   final DateTime? completedAt;
 
@@ -60,6 +70,14 @@ class ConnectionModel {
     this.userBAccepted = false,
     this.userAConfirmed = false,
     this.userBConfirmed = false,
+    this.userARated = false,
+    this.userBRated = false,
+    this.meetupPin,
+    this.isMeetupVerified = false,
+    this.userAArrived = false,
+    this.userBArrived = false,
+    this.cancelReason,
+    this.cancelledBy,
     required this.createdAt,
     this.completedAt,
   });
@@ -91,6 +109,29 @@ class ConnectionModel {
   bool isConfirmedByPartner(String currentUserId) =>
       isUserA(currentUserId) ? userBConfirmed : userAConfirmed;
 
+  bool isRatedByMe(String currentUserId) =>
+      isUserA(currentUserId) ? userARated : userBRated;
+
+  bool isRatedByPartner(String currentUserId) =>
+      isUserA(currentUserId) ? userBRated : userARated;
+
+  bool isArrivedByMe(String currentUserId) =>
+      isUserA(currentUserId) ? userAArrived : userBArrived;
+
+  bool isArrivedByPartner(String currentUserId) =>
+      isUserA(currentUserId) ? userBArrived : userAArrived;
+
+  bool isCashProvider(String currentUserId) =>
+      myHas(currentUserId).trim().toLowerCase() == 'cash';
+
+  String get displayPin {
+    if (meetupPin != null && meetupPin!.trim().isNotEmpty) {
+      return meetupPin!.trim();
+    }
+    final num = (id.hashCode.abs() % 9000) + 1000;
+    return num.toString();
+  }
+
   factory ConnectionModel.fromFirestore(DocumentSnapshot doc) {
     final data = (doc.data() as Map<String, dynamic>?) ?? {};
     return ConnectionModel.fromMap(data, doc.id);
@@ -120,6 +161,14 @@ class ConnectionModel {
       userBAccepted: data['userBAccepted'] as bool? ?? false,
       userAConfirmed: data['userAConfirmed'] as bool? ?? false,
       userBConfirmed: data['userBConfirmed'] as bool? ?? false,
+      userARated: data['userARated'] as bool? ?? false,
+      userBRated: data['userBRated'] as bool? ?? false,
+      meetupPin: data['meetupPin'] as String?,
+      isMeetupVerified: data['isMeetupVerified'] as bool? ?? false,
+      userAArrived: data['userAArrived'] as bool? ?? false,
+      userBArrived: data['userBArrived'] as bool? ?? false,
+      cancelReason: data['cancelReason'] as String?,
+      cancelledBy: data['cancelledBy'] as String?,
       createdAt: parseDate(data['createdAt']),
       completedAt:
           data['completedAt'] != null ? parseDate(data['completedAt']) : null,
@@ -143,11 +192,32 @@ class ConnectionModel {
       'userBAccepted': userBAccepted,
       'userAConfirmed': userAConfirmed,
       'userBConfirmed': userBConfirmed,
+      'userARated': userARated,
+      'userBRated': userBRated,
+      if (meetupPin != null) 'meetupPin': meetupPin,
+      'isMeetupVerified': isMeetupVerified,
+      'userAArrived': userAArrived,
+      'userBArrived': userBArrived,
+      'cancelReason': cancelReason,
+      'cancelledBy': cancelledBy,
       'createdAt': Timestamp.fromDate(createdAt),
       'completedAt':
           completedAt != null ? Timestamp.fromDate(completedAt!) : null,
     };
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other.runtimeType == runtimeType &&
+          (other as ConnectionModel).id == id);
+
+  @override
+  int get hashCode => id.hashCode;
+
+  @override
+  String toString() =>
+      'ConnectionModel(id: $id, userAId: $userAId, userBId: $userBId, amount: $amount, status: ${status.value})';
 
   ConnectionModel copyWith({
     String? id,
@@ -166,6 +236,14 @@ class ConnectionModel {
     bool? userBAccepted,
     bool? userAConfirmed,
     bool? userBConfirmed,
+    bool? userARated,
+    bool? userBRated,
+    String? meetupPin,
+    bool? isMeetupVerified,
+    bool? userAArrived,
+    bool? userBArrived,
+    String? cancelReason,
+    String? cancelledBy,
     DateTime? createdAt,
     DateTime? completedAt,
   }) {
@@ -186,6 +264,14 @@ class ConnectionModel {
       userBAccepted: userBAccepted ?? this.userBAccepted,
       userAConfirmed: userAConfirmed ?? this.userAConfirmed,
       userBConfirmed: userBConfirmed ?? this.userBConfirmed,
+      userARated: userARated ?? this.userARated,
+      userBRated: userBRated ?? this.userBRated,
+      meetupPin: meetupPin ?? this.meetupPin,
+      isMeetupVerified: isMeetupVerified ?? this.isMeetupVerified,
+      userAArrived: userAArrived ?? this.userAArrived,
+      userBArrived: userBArrived ?? this.userBArrived,
+      cancelReason: cancelReason ?? this.cancelReason,
+      cancelledBy: cancelledBy ?? this.cancelledBy,
       createdAt: createdAt ?? this.createdAt,
       completedAt: completedAt ?? this.completedAt,
     );

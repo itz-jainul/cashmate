@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 
+@immutable
 class NotificationModel {
   final String id;
   final String userId;
@@ -52,4 +54,37 @@ class NotificationModel {
       'createdAt': Timestamp.fromDate(createdAt),
     };
   }
+
+  NotificationModel copyWith({
+    String? id,
+    String? userId,
+    String? title,
+    String? message,
+    String? type,
+    bool? isRead,
+    DateTime? createdAt,
+  }) {
+    return NotificationModel(
+      id: id ?? this.id,
+      userId: userId ?? this.userId,
+      title: title ?? this.title,
+      message: message ?? this.message,
+      type: type ?? this.type,
+      isRead: isRead ?? this.isRead,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other.runtimeType == runtimeType &&
+          (other as NotificationModel).id == id);
+
+  @override
+  int get hashCode => id.hashCode;
+
+  @override
+  String toString() =>
+      'NotificationModel(id: $id, userId: $userId, type: $type, title: $title, isRead: $isRead)';
 }

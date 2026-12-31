@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 
+@immutable
 class ExchangeModel {
   final String id;
   final String? requestIdA;
@@ -88,4 +90,54 @@ class ExchangeModel {
       'completedAt': completedAt != null ? Timestamp.fromDate(completedAt!) : null,
     };
   }
+
+  ExchangeModel copyWith({
+    String? id,
+    String? requestIdA,
+    String? requestIdB,
+    String? userAId,
+    String? userBId,
+    String? userAName,
+    String? userBName,
+    int? amount,
+    String? userAHas,
+    String? userBHas,
+    String? location,
+    String? status,
+    bool? userAConfirmed,
+    bool? userBConfirmed,
+    DateTime? createdAt,
+    DateTime? completedAt,
+  }) {
+    return ExchangeModel(
+      id: id ?? this.id,
+      requestIdA: requestIdA ?? this.requestIdA,
+      requestIdB: requestIdB ?? this.requestIdB,
+      userAId: userAId ?? this.userAId,
+      userBId: userBId ?? this.userBId,
+      userAName: userAName ?? this.userAName,
+      userBName: userBName ?? this.userBName,
+      amount: amount ?? this.amount,
+      userAHas: userAHas ?? this.userAHas,
+      userBHas: userBHas ?? this.userBHas,
+      location: location ?? this.location,
+      status: status ?? this.status,
+      userAConfirmed: userAConfirmed ?? this.userAConfirmed,
+      userBConfirmed: userBConfirmed ?? this.userBConfirmed,
+      createdAt: createdAt ?? this.createdAt,
+      completedAt: completedAt ?? this.completedAt,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other.runtimeType == runtimeType && (other as ExchangeModel).id == id);
+
+  @override
+  int get hashCode => id.hashCode;
+
+  @override
+  String toString() =>
+      'ExchangeModel(id: $id, userAId: $userAId, userBId: $userBId, amount: $amount, status: $status)';
 }

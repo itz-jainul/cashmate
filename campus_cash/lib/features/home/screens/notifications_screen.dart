@@ -121,16 +121,19 @@ class NotificationsScreen extends ConsumerWidget {
                       bgColor = AppColors.primaryContainer;
                       break;
                     case 'accepted':
+                    case 'connection_accepted':
                       icon = Icons.handshake_rounded;
                       iconColor = AppColors.dig;
                       bgColor = AppColors.digitalBg;
                       break;
                     case 'completed':
+                    case 'exchange_completed':
                       icon = Icons.check_circle_rounded;
                       iconColor = AppColors.jade;
                       bgColor = AppColors.okBg;
                       break;
                     case 'cancelled':
+                    case 'connection_cancelled':
                       icon = Icons.cancel_rounded;
                       iconColor = AppColors.red;
                       bgColor = AppColors.redBg;

@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 
 enum ExchangeStatus {
   searching,
@@ -29,6 +30,7 @@ enum ExchangeStatus {
   String get value => name;
 }
 
+@immutable
 class ExchangeRequestModel {
   final String id;
   final String userId;
@@ -45,6 +47,9 @@ class ExchangeRequestModel {
   final bool matchedUserAccepted;
   final bool userConfirmed;
   final bool matchedUserConfirmed;
+  final double userRating;
+  final int userRatingCount;
+  final int userNoShowCount;
   final DateTime createdAt;
   final DateTime updatedAt;
   final DateTime expiresAt;
@@ -65,6 +70,9 @@ class ExchangeRequestModel {
     this.matchedUserAccepted = false,
     this.userConfirmed = false,
     this.matchedUserConfirmed = false,
+    this.userRating = 5.0,
+    this.userRatingCount = 0,
+    this.userNoShowCount = 0,
     required this.createdAt,
     required this.updatedAt,
     required this.expiresAt,
@@ -104,6 +112,9 @@ class ExchangeRequestModel {
       matchedUserAccepted: data['matchedUserAccepted'] ?? false,
       userConfirmed: data['userConfirmed'] ?? false,
       matchedUserConfirmed: data['matchedUserConfirmed'] ?? false,
+      userRating: (data['userRating'] as num?)?.toDouble() ?? 5.0,
+      userRatingCount: (data['userRatingCount'] as num?)?.toInt() ?? 0,
+      userNoShowCount: (data['userNoShowCount'] as num?)?.toInt() ?? 0,
       createdAt: createdAtDate,
       updatedAt: updatedAtDate,
       expiresAt: expiresAtDate,
@@ -126,11 +137,27 @@ class ExchangeRequestModel {
       'matchedUserAccepted': matchedUserAccepted,
       'userConfirmed': userConfirmed,
       'matchedUserConfirmed': matchedUserConfirmed,
+      'userRating': userRating,
+      'userRatingCount': userRatingCount,
+      'userNoShowCount': userNoShowCount,
       'createdAt': Timestamp.fromDate(createdAt),
       'updatedAt': Timestamp.fromDate(updatedAt),
       'expiresAt': Timestamp.fromDate(expiresAt),
     };
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other.runtimeType == runtimeType &&
+          (other as ExchangeRequestModel).id == id);
+
+  @override
+  int get hashCode => id.hashCode;
+
+  @override
+  String toString() =>
+      'ExchangeRequestModel(id: $id, userId: $userId, has: $has, wants: $wants, amount: $amount, status: ${status.value})';
 
   ExchangeRequestModel copyWith({
     String? id,
@@ -148,6 +175,9 @@ class ExchangeRequestModel {
     bool? matchedUserAccepted,
     bool? userConfirmed,
     bool? matchedUserConfirmed,
+    double? userRating,
+    int? userRatingCount,
+    int? userNoShowCount,
     DateTime? createdAt,
     DateTime? updatedAt,
     DateTime? expiresAt,
@@ -168,6 +198,9 @@ class ExchangeRequestModel {
       matchedUserAccepted: matchedUserAccepted ?? this.matchedUserAccepted,
       userConfirmed: userConfirmed ?? this.userConfirmed,
       matchedUserConfirmed: matchedUserConfirmed ?? this.matchedUserConfirmed,
+      userRating: userRating ?? this.userRating,
+      userRatingCount: userRatingCount ?? this.userRatingCount,
+      userNoShowCount: userNoShowCount ?? this.userNoShowCount,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       expiresAt: expiresAt ?? this.expiresAt,

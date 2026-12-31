@@ -94,5 +94,38 @@ void main() {
       expect(ConnectionStatus.fromString('cancelled'), ConnectionStatus.cancelled);
       expect(ConnectionStatus.fromString('unknown'), ConnectionStatus.pending);
     });
+
+    test('In-person meetup handshake PIN and arrival tracking', () {
+      final conn = ConnectionModel(
+        id: 'conn_789',
+        userAId: 'user_cash',
+        userBId: 'user_upi',
+        requestAId: 'req_1',
+        requestBId: 'req_2',
+        userAName: 'Priya',
+        userBName: 'Kavita',
+        userAHas: 'cash',
+        userBHas: 'digital',
+        amount: 300,
+        meetupPin: '5824',
+        isMeetupVerified: false,
+        userAArrived: true,
+        userBArrived: false,
+        createdAt: now,
+      );
+
+      expect(conn.displayPin, '5824');
+      expect(conn.isMeetupVerified, isFalse);
+      expect(conn.isCashProvider('user_cash'), isTrue);
+      expect(conn.isCashProvider('user_upi'), isFalse);
+      expect(conn.isArrivedByMe('user_cash'), isTrue);
+      expect(conn.isArrivedByPartner('user_cash'), isFalse);
+      expect(conn.isArrivedByMe('user_upi'), isFalse);
+      expect(conn.isArrivedByPartner('user_upi'), isTrue);
+
+      final verified = conn.copyWith(isMeetupVerified: true, userBArrived: true);
+      expect(verified.isMeetupVerified, isTrue);
+      expect(verified.isArrivedByMe('user_upi'), isTrue);
+    });
   });
 }

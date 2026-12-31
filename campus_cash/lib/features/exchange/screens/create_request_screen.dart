@@ -5,15 +5,23 @@ import 'package:intl/intl.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_strings.dart';
+import '../../../models/exchange_request_model.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../providers/exchange_provider.dart';
+import 'connection_details_screen.dart';
 import 'searching_match_screen.dart';
 
 class CreateRequestScreen extends ConsumerStatefulWidget {
   final String? initialHas; // 'cash' or 'digital'
   final int? initialAmount;
+  final ExchangeRequestModel? targetRequest;
 
-  const CreateRequestScreen({super.key, this.initialHas, this.initialAmount});
+  const CreateRequestScreen({
+    super.key,
+    this.initialHas,
+    this.initialAmount,
+    this.targetRequest,
+  });
 
   @override
   ConsumerState<CreateRequestScreen> createState() => _CreateRequestScreenState();
@@ -68,13 +76,34 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
     },
   ];
 
+  bool get _isMatchingMode => widget.targetRequest != null;
+
   @override
   void initState() {
     super.initState();
-    _have = widget.initialHas?.toLowerCase() == 'digital' ? 'digital' : 'cash';
-    if (widget.initialAmount != null && widget.initialAmount! > 0) {
-      _amount = widget.initialAmount!;
+    if (_isMatchingMode) {
+      final req = widget.targetRequest!;
+      // Target wants 'cash' means current user gives cash; target wants 'digital' means current user gives digital
+      _have = req.wants.toLowerCase() == 'digital' ? 'digital' : 'cash';
+      _amount = req.amount;
       _amountController.text = _amount.toString();
+
+      final matchPlace = _places.firstWhere(
+        (p) => (p['label'] as String).toLowerCase() == req.location.toLowerCase(),
+        orElse: () => const {},
+      );
+      if (matchPlace.isNotEmpty) {
+        _selectedPlaceKey = matchPlace['key'] as String;
+      } else {
+        _selectedPlaceKey = 'other';
+        _otherLocationController.text = req.location;
+      }
+    } else {
+      _have = widget.initialHas?.toLowerCase() == 'digital' ? 'digital' : 'cash';
+      if (widget.initialAmount != null && widget.initialAmount! > 0) {
+        _amount = widget.initialAmount!;
+        _amountController.text = _amount.toString();
+      }
     }
 
     _amountController.addListener(_onAmountChanged);
@@ -82,6 +111,7 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
   }
 
   void _onAmountChanged() {
+    if (_isMatchingMode) return;
     final clean = _amountController.text.replaceAll(RegExp(r'\D'), '');
     final val = int.tryParse(clean) ?? 0;
     if (val != _amount) {
@@ -98,9 +128,10 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
     super.dispose();
   }
 
-  bool get _isAmountValid => _amount >= _minAmount && _amount <= _maxAmount;
+  bool get _isAmountValid => _isMatchingMode || (_amount >= _minAmount && _amount <= _maxAmount);
 
   bool get _isPlaceValid {
+    if (_isMatchingMode) return true;
     if (_selectedPlaceKey != 'other') return true;
     return _otherLocationController.text.trim().length >= 3;
   }
@@ -108,6 +139,9 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
   bool get _canSubmit => _isAmountValid && _isPlaceValid && !_isLoading;
 
   String get _resolvedPlaceName {
+    if (_isMatchingMode) {
+      return widget.targetRequest!.location;
+    }
     if (_selectedPlaceKey == 'other') {
       final custom = _otherLocationController.text.trim();
       return custom.isNotEmpty ? custom : 'your chosen spot';
@@ -120,6 +154,7 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
   }
 
   int get _completedStepsCount {
+    if (_isMatchingMode) return 3;
     int count = 1; // Step 1 (have) is always chosen
     if (_isAmountValid) count++;
     if (_isPlaceValid) count++;
@@ -143,6 +178,35 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
       final myName = profile?.name.isNotEmpty == true
           ? profile!.name
           : (user.displayName ?? 'Student');
+
+      if (_isMatchingMode) {
+        // Direct atomic match connection with User A's target request!
+        final connection = await exchangeService.connectToRequest(
+          currentUserId: user.uid,
+          currentUserName: myName,
+          targetRequestId: widget.targetRequest!.id,
+        );
+
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              backgroundColor: AppColors.jade,
+              content: Text('Match confirmed! Handshake created. 🎉'),
+            ),
+          );
+
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(
+              builder: (_) => ConnectionDetailsScreen(
+                connectionId: connection.id,
+                initialConnection: connection,
+              ),
+            ),
+          );
+        }
+        return;
+      }
 
       final wants = _have == 'cash' ? 'digital' : 'cash';
 
@@ -229,10 +293,12 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
                               ),
                             ),
                             const SizedBox(width: 12),
-                            const Expanded(
+                            Expanded(
                               child: Text(
-                                'New exchange request',
-                                style: TextStyle(
+                                _isMatchingMode
+                                    ? 'Match with ${widget.targetRequest!.userName}'
+                                    : 'New exchange request',
+                                style: const TextStyle(
                                   fontSize: 22,
                                   fontWeight: FontWeight.w800,
                                   color: AppColors.ink,
@@ -242,6 +308,33 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
                             ),
                           ],
                         ),
+                        if (_isMatchingMode) ...[
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: AppColors.primaryContainer,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: AppColors.jade.withValues(alpha: 0.3)),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.handshake_rounded, color: AppColors.jade, size: 20),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    'Accepting ${widget.targetRequest!.userName}\'s request. Amount and common meetup spot are set by User A.',
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.ink,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 16),
 
                         // Progress Indicator: 3 segments
@@ -249,14 +342,16 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
                           children: [
                             _buildProgressSegment(isActive: true),
                             const SizedBox(width: 5),
-                            _buildProgressSegment(isActive: _isAmountValid),
+                            _buildProgressSegment(isActive: _isMatchingMode || _isAmountValid),
                             const SizedBox(width: 5),
-                            _buildProgressSegment(isActive: _isPlaceValid),
+                            _buildProgressSegment(isActive: _isMatchingMode || _isPlaceValid),
                           ],
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          '$stepsDone of 3 steps done',
+                          _isMatchingMode
+                              ? 'Exchange terms verified & ready'
+                              : '$stepsDone of 3 steps done',
                           style: const TextStyle(
                             fontSize: 13,
                             color: AppColors.mute,
@@ -312,7 +407,8 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
                                 icon: Icons.payments_rounded,
                                 iconColor: AppColors.amber,
                                 iconBg: AppColors.cashBg,
-                                onTap: () => setState(() => _have = 'cash'),
+                                onTap: _isMatchingMode ? () {} : () => setState(() => _have = 'cash'),
+                                isLocked: _isMatchingMode,
                               ),
                             ),
                             const SizedBox(width: 10),
@@ -324,7 +420,8 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
                                 icon: Icons.phone_android_rounded,
                                 iconColor: AppColors.dig,
                                 iconBg: AppColors.digitalBg,
-                                onTap: () => setState(() => _have = 'digital'),
+                                onTap: _isMatchingMode ? () {} : () => setState(() => _have = 'digital'),
+                                isLocked: _isMatchingMode,
                               ),
                             ),
                           ],
@@ -340,135 +437,195 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
                         const SizedBox(height: 24),
                         _buildStepHeader(
                           stepNumber: 2,
-                          isDone: _isAmountValid,
+                          isDone: _isMatchingMode || _isAmountValid,
                           title: 'How much?',
                         ),
                         const SizedBox(height: 12),
 
-                        // Preset Chips: [₹100, ₹200, ₹500, ₹1000, ₹2000]
-                        Row(
-                          children: _presetAmounts.map((preset) {
-                            final isSelected = _amount == preset;
-                            return Expanded(
-                              child: Padding(
-                                padding: EdgeInsets.only(
-                                  right: preset != _presetAmounts.last ? 6 : 0,
-                                ),
-                                child: InkWell(
-                                  onTap: () {
-                                    setState(() {
-                                      _amount = preset;
-                                      _amountController.text = preset.toString();
-                                    });
-                                  },
-                                  borderRadius: BorderRadius.circular(999),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(vertical: 11),
-                                    decoration: BoxDecoration(
-                                      color: isSelected ? AppColors.jade : AppColors.card,
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(
-                                        color: isSelected ? AppColors.jade : AppColors.line,
+                        if (_isMatchingMode) ...[
+                          Container(
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: AppColors.card,
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(color: AppColors.jade, width: 1.5),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '₹${currencyFormatter.format(_amount)}',
+                                      style: const TextStyle(
+                                        fontSize: 28,
+                                        fontWeight: FontWeight.w800,
+                                        color: AppColors.ink,
                                       ),
                                     ),
-                                    alignment: Alignment.center,
-                                    child: Text(
-                                      '₹$preset',
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w700,
-                                        color: isSelected ? Colors.white : AppColors.ink,
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Fixed to match ${widget.targetRequest!.userName}\'s request',
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        color: AppColors.mute,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.okBg,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.lock_rounded, size: 14, color: AppColors.jade),
+                                      SizedBox(width: 4),
+                                      Text(
+                                        'Fixed Amount',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.jade,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ] else ...[
+                          // Preset Chips: [₹100, ₹200, ₹500, ₹1000, ₹2000]
+                          Row(
+                            children: _presetAmounts.map((preset) {
+                              final isSelected = _amount == preset;
+                              return Expanded(
+                                child: Padding(
+                                  padding: EdgeInsets.only(
+                                    right: preset != _presetAmounts.last ? 6 : 0,
+                                  ),
+                                  child: InkWell(
+                                    onTap: () {
+                                      setState(() {
+                                        _amount = preset;
+                                        _amountController.text = preset.toString();
+                                      });
+                                    },
+                                    borderRadius: BorderRadius.circular(999),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(vertical: 11),
+                                      decoration: BoxDecoration(
+                                        color: isSelected ? AppColors.jade : AppColors.card,
+                                        borderRadius: BorderRadius.circular(999),
+                                        border: Border.all(
+                                          color: isSelected ? AppColors.jade : AppColors.line,
+                                        ),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        '₹$preset',
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w700,
+                                          color: isSelected ? Colors.white : AppColors.ink,
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            );
-                          }).toList(),
-                        ),
-                        const SizedBox(height: 10),
-
-                        // Amount Input Field
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          decoration: BoxDecoration(
-                            color: AppColors.card,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: (_amountController.text.isNotEmpty && !_isAmountValid)
-                                  ? const Color(0xFFD6334A)
-                                  : (_amountFocus.hasFocus ? AppColors.jade : AppColors.line),
-                              width: 1.5,
-                            ),
-                            boxShadow: _amountFocus.hasFocus
-                                ? [
-                                    BoxShadow(
-                                      color: AppColors.jade.withValues(alpha: 0.18),
-                                      blurRadius: 4,
-                                      spreadRadius: 2,
-                                    ),
-                                  ]
-                                : null,
+                              );
+                            }).toList(),
                           ),
-                          child: Row(
-                            children: [
-                              const Text(
-                                '₹',
-                                style: TextStyle(
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppColors.mute,
-                                ),
+                          const SizedBox(height: 10),
+
+                          // Amount Input Field
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            decoration: BoxDecoration(
+                              color: AppColors.card,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: (_amountController.text.isNotEmpty && !_isAmountValid)
+                                    ? const Color(0xFFD6334A)
+                                    : (_amountFocus.hasFocus ? AppColors.jade : AppColors.line),
+                                width: 1.5,
                               ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: TextField(
-                                  controller: _amountController,
-                                  focusNode: _amountFocus,
-                                  keyboardType: TextInputType.number,
-                                  inputFormatters: [
-                                    FilteringTextInputFormatter.digitsOnly,
-                                    LengthLimitingTextInputFormatter(5),
-                                  ],
-                                  style: const TextStyle(
+                              boxShadow: _amountFocus.hasFocus
+                                  ? [
+                                      BoxShadow(
+                                        color: AppColors.jade.withValues(alpha: 0.18),
+                                        blurRadius: 4,
+                                        spreadRadius: 2,
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                            child: Row(
+                              children: [
+                                const Text(
+                                  '₹',
+                                  style: TextStyle(
                                     fontSize: 22,
                                     fontWeight: FontWeight.w800,
-                                    color: AppColors.ink,
-                                  ),
-                                  decoration: const InputDecoration(
-                                    border: InputBorder.none,
-                                    hintText: 'Or enter any amount',
-                                    hintStyle: TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w500,
-                                      color: AppColors.mute,
-                                    ),
-                                    isDense: true,
-                                    contentPadding: EdgeInsets.symmetric(vertical: 13),
+                                    color: AppColors.mute,
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        ),
-
-                        // Error text if invalid
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6, left: 2),
-                          child: SizedBox(
-                            height: 18,
-                            child: (_amountController.text.isNotEmpty && !_isAmountValid)
-                                ? const Text(
-                                    'Enter an amount from ₹10 to ₹10,000.',
-                                    style: TextStyle(
-                                      color: Color(0xFFD6334A),
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w500,
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _amountController,
+                                    focusNode: _amountFocus,
+                                    keyboardType: TextInputType.number,
+                                    inputFormatters: [
+                                      FilteringTextInputFormatter.digitsOnly,
+                                      LengthLimitingTextInputFormatter(5),
+                                    ],
+                                    style: const TextStyle(
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppColors.ink,
                                     ),
-                                  )
-                                : null,
+                                    decoration: const InputDecoration(
+                                      border: InputBorder.none,
+                                      hintText: 'Or enter any amount',
+                                      hintStyle: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w500,
+                                        color: AppColors.mute,
+                                      ),
+                                      isDense: true,
+                                      contentPadding: EdgeInsets.symmetric(vertical: 13),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
+
+                          // Error text if invalid
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6, left: 2),
+                            child: SizedBox(
+                              height: 18,
+                              child: (_amountController.text.isNotEmpty && !_isAmountValid)
+                                  ? const Text(
+                                      'Enter an amount from ₹10 to ₹10,000.',
+                                      style: TextStyle(
+                                        color: Color(0xFFD6334A),
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                          ),
+                        ],
 
                         // ==========================================
                         // STEP 3: Where will you meet?
@@ -476,117 +633,194 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
                         const SizedBox(height: 14),
                         _buildStepHeader(
                           stepNumber: 3,
-                          isDone: _isPlaceValid,
+                          isDone: _isMatchingMode || _isPlaceValid,
                           title: 'Where will you meet?',
                         ),
                         const SizedBox(height: 2),
-                        const Text(
-                          'Pick a safe, busy spot on campus.',
-                          style: TextStyle(
+                        Text(
+                          _isMatchingMode
+                              ? 'Designated meeting spot set by User A.'
+                              : 'Pick a safe, busy spot on campus.',
+                          style: const TextStyle(
                             fontSize: 14,
                             color: AppColors.mute,
                           ),
                         ),
                         const SizedBox(height: 12),
 
-                        // 2-column places grid
-                        GridView.builder(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 2,
-                            childAspectRatio: 3.2,
-                            crossAxisSpacing: 8,
-                            mainAxisSpacing: 8,
-                          ),
-                          itemCount: _places.length,
-                          itemBuilder: (context, index) {
-                            final place = _places[index];
-                            final key = place['key'] as String;
-                            final isSelected = _selectedPlaceKey == key;
-
-                            return InkWell(
-                              onTap: () {
-                                setState(() {
-                                  _selectedPlaceKey = key;
-                                });
-                                if (key == 'other') {
-                                  _otherFocus.requestFocus();
-                                }
-                              },
-                              borderRadius: BorderRadius.circular(16),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 12),
-                                decoration: BoxDecoration(
-                                  color: isSelected ? AppColors.jade : AppColors.card,
-                                  borderRadius: BorderRadius.circular(16),
-                                  border: Border.all(
-                                    color: isSelected ? AppColors.jade : AppColors.line,
-                                    width: 1.5,
-                                  ),
-                                ),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      place['icon'] as IconData,
-                                      size: 19,
-                                      color: isSelected ? Colors.white : AppColors.jade,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        place['label'] as String,
-                                        style: TextStyle(
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w600,
-                                          color: isSelected ? Colors.white : AppColors.ink,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-
-                        // "Other location" text input field
-                        if (_selectedPlaceKey == 'other') ...[
-                          const SizedBox(height: 8),
+                        if (_isMatchingMode) ...[
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            padding: const EdgeInsets.all(16),
                             decoration: BoxDecoration(
                               color: AppColors.card,
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                color: _otherFocus.hasFocus ? AppColors.jade : AppColors.line,
-                                width: 1.5,
-                              ),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(color: AppColors.jade, width: 1.5),
                             ),
-                            child: TextField(
-                              controller: _otherLocationController,
-                              focusNode: _otherFocus,
-                              maxLength: 60,
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w500,
-                                color: AppColors.ink,
-                              ),
-                              decoration: const InputDecoration(
-                                border: InputBorder.none,
-                                counterText: '',
-                                hintText: 'Describe the meeting spot',
-                                hintStyle: TextStyle(
-                                  fontSize: 15,
-                                  color: AppColors.mute,
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 44,
+                                  height: 44,
+                                  decoration: const BoxDecoration(
+                                    color: AppColors.primaryContainer,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Icon(
+                                    Icons.location_on_rounded,
+                                    color: AppColors.jade,
+                                    size: 22,
+                                  ),
                                 ),
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(vertical: 13),
-                              ),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        widget.targetRequest!.location,
+                                        style: const TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.ink,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'Common place chosen by ${widget.targetRequest!.userName}',
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          color: AppColors.mute,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.okBg,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.lock_rounded, size: 14, color: AppColors.jade),
+                                      SizedBox(width: 4),
+                                      Text(
+                                        'Fixed Place',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.jade,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
+                        ] else ...[
+                          // 2-column places grid
+                          GridView.builder(
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 2,
+                              childAspectRatio: 3.2,
+                              crossAxisSpacing: 8,
+                              mainAxisSpacing: 8,
+                            ),
+                            itemCount: _places.length,
+                            itemBuilder: (context, index) {
+                              final place = _places[index];
+                              final key = place['key'] as String;
+                              final isSelected = _selectedPlaceKey == key;
+
+                              return InkWell(
+                                onTap: () {
+                                  setState(() {
+                                    _selectedPlaceKey = key;
+                                  });
+                                  if (key == 'other') {
+                                    _otherFocus.requestFocus();
+                                  }
+                                },
+                                borderRadius: BorderRadius.circular(16),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                                  decoration: BoxDecoration(
+                                    color: isSelected ? AppColors.jade : AppColors.card,
+                                    borderRadius: BorderRadius.circular(16),
+                                    border: Border.all(
+                                      color: isSelected ? AppColors.jade : AppColors.line,
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        place['icon'] as IconData,
+                                        size: 19,
+                                        color: isSelected ? Colors.white : AppColors.jade,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          place['label'] as String,
+                                          style: TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: isSelected ? Colors.white : AppColors.ink,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+
+                          // "Other location" text input field
+                          if (_selectedPlaceKey == 'other') ...[
+                            const SizedBox(height: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14),
+                              decoration: BoxDecoration(
+                                color: AppColors.card,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: _otherFocus.hasFocus ? AppColors.jade : AppColors.line,
+                                  width: 1.5,
+                                ),
+                              ),
+                              child: TextField(
+                                controller: _otherLocationController,
+                                focusNode: _otherFocus,
+                                maxLength: 60,
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppColors.ink,
+                                ),
+                                decoration: const InputDecoration(
+                                  border: InputBorder.none,
+                                  counterText: '',
+                                  hintText: 'Describe the meeting spot',
+                                  hintStyle: TextStyle(
+                                    fontSize: 15,
+                                    color: AppColors.mute,
+                                  ),
+                                  isDense: true,
+                                  contentPadding: EdgeInsets.symmetric(vertical: 13),
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
 
                         // ==========================================
@@ -713,10 +947,10 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
                                 ),
                               ),
                               child: _isLoading
-                                  ? const Row(
+                                  ? Row(
                                       mainAxisAlignment: MainAxisAlignment.center,
                                       children: [
-                                        SizedBox(
+                                        const SizedBox(
                                           width: 20,
                                           height: 20,
                                           child: CircularProgressIndicator(
@@ -724,10 +958,12 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
                                             valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
                                           ),
                                         ),
-                                        SizedBox(width: 12),
+                                        const SizedBox(width: 12),
                                         Text(
-                                          'Looking for a match…',
-                                          style: TextStyle(
+                                          _isMatchingMode
+                                              ? 'Connecting match…'
+                                              : 'Looking for a match…',
+                                          style: const TextStyle(
                                             fontSize: 16,
                                             fontWeight: FontWeight.w700,
                                           ),
@@ -735,9 +971,11 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
                                       ],
                                     )
                                   : Text(
-                                      _isAmountValid
-                                          ? 'Find match for ₹$formattedAmount'
-                                          : 'Find match',
+                                      _isMatchingMode
+                                          ? 'Confirm match with ${widget.targetRequest!.userName}'
+                                          : (_isAmountValid
+                                              ? 'Find match for ₹$formattedAmount'
+                                              : 'Find match'),
                                       style: const TextStyle(
                                         fontSize: 17,
                                         fontWeight: FontWeight.w700,
@@ -821,20 +1059,24 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
     required Color iconColor,
     required Color iconBg,
     required VoidCallback onTap,
+    bool isLocked = false,
   }) {
     return InkWell(
-      onTap: onTap,
+      onTap: isLocked ? null : onTap,
       borderRadius: BorderRadius.circular(20),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: AppColors.card,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: isSelected ? AppColors.jade : AppColors.line,
-            width: isSelected ? 2.0 : 1.5,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 200),
+        opacity: (isLocked && !isSelected) ? 0.45 : 1.0,
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.card,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: isSelected ? AppColors.jade : AppColors.line,
+              width: isSelected ? 2.0 : 1.5,
+            ),
           ),
-        ),
         child: Stack(
           children: [
             Column(
@@ -892,8 +1134,9 @@ class _CreateRequestScreenState extends ConsumerState<CreateRequestScreen> {
           ],
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 
   // --- Exchange Rule Flow Banner ---
   Widget _buildExchangeRuleBanner(bool isCash) {

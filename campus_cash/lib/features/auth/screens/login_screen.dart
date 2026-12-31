@@ -379,7 +379,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 label: 'Full name',
                 controller: _nameController,
                 focusNode: _nameFocus,
-                placeholder: 'As on your ID',
+                placeholder: 'e.g. Alex Johnson',
                 prefixIcon: Icons.person_outline_rounded,
                 keyboardType: TextInputType.name,
                 textInputAction: TextInputAction.next,

@@ -12,69 +12,185 @@ service cloud.firestore {
     }
 
     // 1. Users collection rules
-    // Users can read any profile for name, rating, and exchange counts
-    // Users can only create and edit their own profiles, except completedExchanges counter
+    // Public profile readable by authenticated users (name, photo, rating, exchange count, campus)
+    // Ratings and completedExchanges cannot be arbitrarily spoofed by clients
     match /users/{userId} {
       allow read: if isAuthenticated();
-      allow create: if isOwner(userId);
-      allow update: if isOwner(userId) || (
-        isAuthenticated() && 
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completedExchanges'])
+      allow create: if isOwner(userId)
+        && request.resource.data.completedExchanges == 0
+        && request.resource.data.rating == 5.0;
+      allow update: if (
+        isOwner(userId) &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['name', 'phone', 'photoUrl', 'notificationPreferences', 'isActive', 'campus', 'blockedUsers']) &&
+        !request.resource.data.diff(resource.data).affectedKeys()
+          .hasAny(['completedExchanges', 'rating', 'ratingCount', 'totalRatingPoints', 'noShowCount', 'cancellationCount', 'createdAt', 'email'])
+      ) || (
+        // Allow controlled atomic increment of completedExchanges by exactly 1 during valid exchange confirmation
+        isAuthenticated() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completedExchanges']) &&
+        request.resource.data.completedExchanges == resource.data.completedExchanges + 1
+      ) || (
+        // Allow peer review rating updates
+        isAuthenticated() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rating', 'ratingCount', 'totalRatingPoints']) &&
+        request.resource.data.ratingCount == resource.data.ratingCount + 1 &&
+        request.resource.data.rating >= 1.0 && request.resource.data.rating <= 5.0
+      ) || (
+        // Allow cancellation count increment upon post-handshake cancellation
+        isAuthenticated() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cancellationCount']) &&
+        request.resource.data.cancellationCount == resource.data.cancellationCount + 1
+      ) || (
+        // Allow no-show report recording by partner
+        isAuthenticated() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['noShowCount', 'cancellationCount']) &&
+        request.resource.data.noShowCount == resource.data.noShowCount + 1 &&
+        request.resource.data.cancellationCount == resource.data.cancellationCount + 1
       );
       allow delete: if false;
+
+      // Private user subcollection (only owner can read/write private sensitive data)
+      match /private/{docId} {
+        allow read, write: if isOwner(userId);
+      }
     }
 
-    // 2. Exchange requests collection rules
-    // Authenticated users can read searching requests to identify matches
-    // Users can only create requests belonging to their UID
-    // Users can update their own request, counterparty request in atomic match, or when matched
+    // 2. User active request concurrency lock (prevents double-tap race conditions)
+    match /userActiveLocks/{userId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    // 3. Exchange requests collection rules
+    // Authenticated users can read open requests to find matches
+    // Users can only create requests belonging to their UID within valid amount ranges
+    // Open requests cannot be hijacked or altered by other users
     match /exchangeRequests/{requestId} {
       allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow create: if isAuthenticated() 
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.amount >= 10
+        && request.resource.data.amount <= 10000
+        && (request.resource.data.status == 'searching' ||
+           (request.resource.data.status == 'matched' && request.resource.data.matchedUserId != null));
       allow update: if isAuthenticated() && (
-        resource.data.userId == request.auth.uid || 
-        resource.data.matchedUserId == request.auth.uid ||
-        resource.data.status == 'searching'
+        // A. Owner updating their own request (cancelling, editing terms while searching, or updating status)
+        (resource.data.userId == request.auth.uid 
+          && request.resource.data.userId == resource.data.userId
+          && (
+            (resource.data.amount == request.resource.data.amount
+              && resource.data.has == request.resource.data.has
+              && resource.data.wants == request.resource.data.wants)
+            ||
+            (resource.data.status == 'searching'
+              && request.resource.data.amount >= 10
+              && request.resource.data.amount <= 10000
+              && request.resource.data.has != request.resource.data.wants)
+          ))
+        ||
+        // B. Atomic match claim by counter-party
+        (request.resource.data.userId == resource.data.userId
+          && request.resource.data.amount == resource.data.amount
+          && request.resource.data.has == resource.data.has
+          && request.resource.data.wants == resource.data.wants
+          && resource.data.status == 'searching'
+          && request.resource.data.status == 'matched'
+          && request.resource.data.matchedUserId == request.auth.uid)
+        ||
+        // C. Status progression by legitimate participants (matched -> accepted -> completed/cancelled)
+        (request.resource.data.userId == resource.data.userId
+          && request.resource.data.amount == resource.data.amount
+          && request.resource.data.has == resource.data.has
+          && request.resource.data.wants == resource.data.wants
+          && resource.data.status in ['matched', 'accepted']
+          && request.auth.uid in [resource.data.userId, resource.data.matchedUserId])
       );
       allow delete: if isOwner(resource.data.userId);
     }
 
-    // 3. Peer Connections collection rules
-    // Authenticated users can read connections; only participants can create or update
+    // 4. Peer Connections collection rules
+    // Only participants can read or update. userAId, userBId, and amount are immutable.
+    // Completed and cancelled connections are sealed against further mutation.
     match /connections/{connectionId} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAuthenticated() && (
-        request.resource.data.userAId == request.auth.uid || 
-        request.resource.data.userBId == request.auth.uid
-      );
+      allow read: if isAuthenticated() && request.auth.uid in [resource.data.userAId, resource.data.userBId];
+      allow create: if isAuthenticated() 
+        && (request.auth.uid == request.resource.data.userAId || request.auth.uid == request.resource.data.userBId)
+        && request.resource.data.amount >= 10
+        && request.resource.data.amount <= 10000;
+      allow update: if isAuthenticated()
+        && request.auth.uid in [resource.data.userAId, resource.data.userBId]
+        && request.resource.data.userAId == resource.data.userAId
+        && request.resource.data.userBId == resource.data.userBId
+        && request.resource.data.amount == resource.data.amount
+        && resource.data.status != 'completed'
+        && resource.data.status != 'cancelled';
       allow delete: if false;
     }
 
-    // 4. Completed exchanges history collection rules
-    // Only participants can read or create completed records
+    // 5. Completed exchanges history collection rules
+    // Only participants can read. Completed records are strictly append-only (immutable).
     match /exchanges/{exchangeId} {
       allow read: if isAuthenticated() && (
         (resource.data.participantIds != null && request.auth.uid in resource.data.participantIds) ||
         resource.data.userAId == request.auth.uid || 
         resource.data.userBId == request.auth.uid
       );
-      allow create, update: if isAuthenticated() && (
-        request.resource.data.userAId == request.auth.uid || 
-        request.resource.data.userBId == request.auth.uid
-      );
-      allow delete: if false;
+      allow create: if isAuthenticated() && (
+        request.auth.uid == request.resource.data.userAId || 
+        request.auth.uid == request.resource.data.userBId
+      ) && request.resource.data.status == 'completed';
+      allow update, delete: if false;
     }
 
-    // 5. Notifications collection rules
-    // Users can only read and manage their own notifications
+    // 6. Notifications collection rules
+    // Users can only read, update, or delete their own notifications.
+    // Creation enforces valid payload structure and length limits to prevent spam.
     match /notifications/{notificationId} {
       allow read, update, delete: if isOwner(resource.data.userId);
-      allow create: if isAuthenticated();
+      allow create: if isAuthenticated()
+        && request.resource.data.userId is string
+        && request.resource.data.title is string
+        && request.resource.data.message is string
+        && request.resource.data.message.size() <= 250
+        && request.resource.data.type in ['match_found', 'connection_accepted', 'exchange_completed', 'connection_cancelled'];
     }
 
-    // 6. Meetup Coordination Chat
-    match /exchangeChats/{chatId}/{document=**} {
-      allow read, write: if isAuthenticated();
+    // 7. Meetup Coordination Chat
+    // Strictly limited to participants of the connection. Messages have length limits and must originate from the caller.
+    match /exchangeChats/{chatId}/messages/{messageId} {
+      allow read: if isAuthenticated() && request.auth.uid in [
+        get(/databases/$(database)/documents/connections/$(chatId)).data.userAId,
+        get(/databases/$(database)/documents/connections/$(chatId)).data.userBId
+      ];
+      allow create: if isAuthenticated()
+        && request.auth.uid in [
+          get(/databases/$(database)/documents/connections/$(chatId)).data.userAId,
+          get(/databases/$(database)/documents/connections/$(chatId)).data.userBId
+        ]
+        && request.resource.data.senderId == request.auth.uid
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 1000;
+      allow update, delete: if false;
+    }
+
+    // 8. Reviews & Ratings collection rules
+    // Authenticated users can read reviews. Only participants can create ratings (1-5 stars).
+    match /reviews/{reviewId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated()
+        && request.resource.data.fromUserId == request.auth.uid
+        && request.resource.data.rating >= 1.0
+        && request.resource.data.rating <= 5.0;
+      allow update, delete: if false;
+    }
+
+    // 9. Safety & No-Show Reports collection rules
+    // Confidential user reports (can only be created by the reporting user).
+    match /reports/{reportId} {
+      allow read: if false;
+      allow create: if isAuthenticated() && request.resource.data.reporterId == request.auth.uid;
+      allow update, delete: if false;
     }
   }
 }

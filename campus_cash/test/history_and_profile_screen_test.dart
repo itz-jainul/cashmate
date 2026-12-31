@@ -105,15 +105,15 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      expect(find.text('My profile'), findsOneWidget);
+      expect(find.text('Profile'), findsOneWidget);
       expect(find.text('Arun Kumar'), findsOneWidget);
-      expect(find.text('Student Verified'), findsOneWidget);
-      expect(find.text('Completed'), findsOneWidget);
+      expect(find.text('Student verified'), findsOneWidget);
+      expect(find.text('Swaps'), findsOneWidget);
       expect(find.text('8'), findsOneWidget);
-      expect(find.text('Trust rating'), findsOneWidget);
+      expect(find.text('Rating'), findsOneWidget);
       expect(find.text('Exchange history'), findsOneWidget);
-      expect(find.text('Financial safety notice'), findsOneWidget);
-      expect(find.text('Log out of CashMate'), findsOneWidget);
+      expect(find.text('CashMate never holds your money'), findsOneWidget);
+      expect(find.text('Log out'), findsOneWidget);
     });
   });
 }

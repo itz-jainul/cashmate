@@ -3,6 +3,7 @@ import '../../../models/chat_message_model.dart';
 import '../../../models/connection_model.dart';
 import '../../../models/exchange_model.dart';
 import '../../../models/exchange_request_model.dart';
+import '../../../models/review_model.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../services/exchange_service.dart';
 
@@ -10,11 +11,19 @@ final exchangeServiceProvider = Provider<ExchangeService>((ref) {
   return ExchangeService();
 });
 
-// Stream all public searching requests
+// Stream all public searching requests (excluding blocked users)
 final publicRequestsProvider =
     StreamProvider<List<ExchangeRequestModel>>((ref) {
   final service = ref.watch(exchangeServiceProvider);
-  return service.streamPublicRequests();
+  final profile = ref.watch(userProfileProvider).value;
+  return service.streamPublicRequests(blockedUsers: profile?.blockedUsers ?? const []);
+});
+
+// Stream reviews for a specific user
+final userReviewsProvider =
+    StreamProvider.family<List<ReviewModel>, String>((ref, userId) {
+  final service = ref.watch(exchangeServiceProvider);
+  return service.streamUserReviews(userId);
 });
 
 // Stream current user's active request
